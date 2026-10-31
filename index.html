@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Moonlight Practice</title>
+  <meta name="description" content="Practice Beethoven's Moonlight Sonata (1st movement): the score follows you as you play, shows what comes next, records your takes and tells you what to work on.">
+  <meta name="theme-color" content="#0b1120">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Moonlight">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/app.css">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <div id="app">
+    <header class="top">
+      <div class="brand">
+        <svg class="moon" viewBox="0 0 32 32" aria-hidden="true"><path d="M21.5 4.2A12.5 12.5 0 1 0 27.8 22 10 10 0 0 1 21.5 4.2Z"/></svg>
+        <div>
+          <h1>Moonlight</h1>
+          <p>Sonata Op. 27 No. 2 · I. Adagio sostenuto</p>
+        </div>
+      </div>
+      <button id="btn-settings" class="icon-btn" aria-label="Settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
+      </button>
+    </header>
+
+    <main>
+      <!-- PRACTICE -->
+      <section id="view-practice" class="view active" aria-label="Practice">
+        <div id="score-scroll" class="score-scroll">
+          <div id="score" class="paper"><div class="loading">Loading score…</div></div>
+        </div>
+
+        <div class="dock">
+          <div id="banner" class="banner" hidden></div>
+          <div class="status">
+            <div class="stat pos">
+              <span class="label">Bar</span>
+              <span class="val"><b id="st-measure">1</b><small>/69</small></span>
+            </div>
+            <div class="stat next">
+              <span class="label" id="st-next-label">First</span>
+              <div id="st-next" class="notes"></div>
+            </div>
+            <div class="stat tempo">
+              <span class="label">Tempo</span>
+              <span class="val"><b id="st-tempo">–</b></span>
+            </div>
+          </div>
+          <div id="keyboard" class="keyboard"></div>
+          <div class="live">
+            <div class="meter" aria-hidden="true"><span id="meter-bar"></span></div>
+            <span id="st-live">Tap Start, then play. The score follows you.</span>
+          </div>
+
+          <div class="controls" id="controls">
+            <button id="btn-section" class="chip" aria-haspopup="dialog">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h6"/></svg>
+              <span id="section-label">Whole piece</span>
+            </button>
+            <button id="btn-go" class="go" aria-label="Start practising">
+              <span class="dot"></span><span class="txt">Start</span>
+            </button>
+            <button id="btn-listen" class="chip" aria-label="Listen to the reference">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+              <span>Listen</span>
+            </button>
+          </div>
+
+          <div class="tempo-row" id="tempo-row" hidden>
+            <label for="tempo-slider">Half = <b id="tempo-val">46</b></label>
+            <input id="tempo-slider" type="range" min="24" max="66" step="1" value="46">
+          </div>
+
+          <div class="replay" id="replay" hidden>
+            <button id="rp-play" class="round" aria-label="Play or pause">
+              <svg viewBox="0 0 24 24" class="i-play" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+              <svg viewBox="0 0 24 24" class="i-pause" aria-hidden="true"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>
+            </button>
+            <input id="rp-seek" type="range" min="0" max="1000" value="0" aria-label="Seek">
+            <span id="rp-time">0:00</span>
+            <button id="rp-close" class="chip small">Done</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAKES -->
+      <section id="view-takes" class="view" aria-label="Takes">
+        <div class="page">
+          <h2>Your takes</h2>
+          <p class="sub">Every run is recorded on this device, with the score position, wrong notes and tempo.</p>
+          <div id="takes-list" class="takes-list"></div>
+        </div>
+      </section>
+
+      <!-- PROGRESS -->
+      <section id="view-progress" class="view" aria-label="Progress">
+        <div class="page">
+          <h2>Progress</h2>
+          <div id="progress-tiles" class="tiles"></div>
+          <h3>Bar by bar</h3>
+          <p class="sub">Average of your recent takes. Tap a bar to practise it.</p>
+          <div id="measure-map" class="measure-map"></div>
+          <div class="legend"><span class="sw s-bad"></span>needs work <span class="sw s-mid"></span>getting there <span class="sw s-good"></span>solid <span class="sw s-none"></span>not played yet</div>
+          <h3>Over time</h3>
+          <div id="trend" class="trend"></div>
+          <h3>Focus next</h3>
+          <div id="focus" class="focus"></div>
+        </div>
+      </section>
+    </main>
+
+    <nav class="tabs" aria-label="Sections">
+      <button data-view="practice" class="active">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg>
+        <span>Practice</span>
+      </button>
+      <button data-view="takes">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+        <span>Takes</span>
+      </button>
+      <button data-view="progress">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+        <span>Progress</span>
+      </button>
+    </nav>
+  </div>
+
+  <div id="backdrop" class="backdrop" hidden></div>
+
+  <!-- SECTION SHEET -->
+  <section id="sheet-section" class="sheet" role="dialog" aria-modal="true" aria-labelledby="sec-title" hidden>
+    <div class="grab"></div>
+    <h2 id="sec-title">What to practise</h2>
+    <div class="presets" id="presets"></div>
+    <div class="range">
+      <div class="stepper">
+        <span>From bar</span>
+        <div><button data-step="from:-1" aria-label="Earlier start">−</button><b id="sec-from">1</b><button data-step="from:1" aria-label="Later start">+</button></div>
+      </div>
+      <div class="stepper">
+        <span>To bar</span>
+        <div><button data-step="to:-1" aria-label="Earlier end">−</button><b id="sec-to">69</b><button data-step="to:1" aria-label="Later end">+</button></div>
+      </div>
+    </div>
+    <label class="row toggle"><span>Loop the section<small>Keep going round; each pass is scored</small></span><input type="checkbox" id="sec-loop"><i></i></label>
+    <p class="hint">Tip: with this panel closed, tap a bar on the score to start from there.</p>
+    <button class="primary" data-close>Done</button>
+  </section>
+
+  <!-- SETTINGS SHEET -->
+  <section id="sheet-settings" class="sheet" role="dialog" aria-modal="true" aria-labelledby="set-title" hidden>
+    <div class="grab"></div>
+    <h2 id="set-title">Settings</h2>
+    <label class="row toggle"><span>Record audio of each take<small>Saved only on this device</small></span><input type="checkbox" id="set-record"><i></i></label>
+    <label class="row toggle"><span>Find my place automatically<small>Start anywhere; jumps are followed</small></span><input type="checkbox" id="set-autolocate"><i></i></label>
+    <label class="row toggle"><span>Keep the screen awake</span><input type="checkbox" id="set-wake"><i></i></label>
+    <label class="row toggle"><span>Show note names</span><input type="checkbox" id="set-names"><i></i></label>
+    <div class="row col">
+      <span>Microphone sensitivity<small>Raise it if notes are missed; lower it in a noisy room</small></span>
+      <div class="slider"><small>Less</small><input type="range" id="set-sens" min="0.6" max="1.8" step="0.05"><small>More</small></div>
+    </div>
+    <div class="row col">
+      <span>Bars per line</span>
+      <div class="seg" id="set-perline">
+        <button data-v="auto">Auto</button><button data-v="2">2</button><button data-v="3">3</button><button data-v="4">4</button>
+      </div>
+    </div>
+    <div class="row col">
+      <span>Score paper</span>
+      <div class="seg" id="set-paper">
+        <button data-v="ivory">Ivory</button><button data-v="night">Night</button>
+      </div>
+    </div>
+    <div class="about">
+      <p><b>Private by design.</b> Listening, recognition and recordings all stay on this device.</p>
+      <p>Score: Beethoven, Op. 27 No. 2 (1801). Digital edition by Craig Stuart Sapp (Durand 1915, ed. Paul Dukas), engraved with Verovio. Piano sound: Salamander Grand Piano by Alexander Holm (CC BY 3.0).</p>
+    </div>
+    <button class="danger" id="set-clear">Delete all takes</button>
+    <button class="primary" data-close>Done</button>
+  </section>
+
+  <!-- REPORT SHEET -->
+  <section id="sheet-report" class="sheet tall" role="dialog" aria-modal="true" aria-labelledby="rep-title" hidden>
+    <div class="grab"></div>
+    <div id="report"></div>
+  </section>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

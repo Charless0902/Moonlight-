@@ -1,0 +1,5 @@
+node_modules/
+__pycache__/
+*.wav
+tests/_tmp*.mjs
+.DS_Store

@@ -1,0 +1,11 @@
+{
+  "name": "moonlight-practice",
+  "private": true,
+  "type": "module",
+  "description": "Practice companion for Beethoven's Moonlight Sonata, 1st movement",
+  "scripts": {
+    "test": "node --test tests/engine.test.mjs",
+    "eval": "node tests/eval.mjs",
+    "build:score": "python3 tools/build_score.py"
+  }
+}

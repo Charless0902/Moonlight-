@@ -1,0 +1,16 @@
+{
+  "name": "Moonlight Practice",
+  "short_name": "Moonlight",
+  "description": "Practise Beethoven's Moonlight Sonata, 1st movement: the score follows your playing, shows what comes next and records your takes.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b1120",
+  "theme_color": "#0b1120",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
