@@ -115,7 +115,8 @@ export class ScorePlayer {
     const ctx = this.piano.ctx;
     this.from = from; this.to = to; this.spq = spq; this.loop = loop;
     this.next = from;
-    this.t0 = ctx.currentTime + 0.15 - this.events[from].q * spq;
+    this.t0 = ctx.currentTime + 0.6 - this.events[from].q * spq;
+    this.segments = [{ at: -Infinity, t0: this.t0, spq }];
     this.playing = true;
     this._schedule();
     this.timer = setInterval(() => this._schedule(), 50);
@@ -138,6 +139,14 @@ export class ScorePlayer {
     const q = (ctx.currentTime - this.t0) / this.spq;
     this.spq = spq;
     this.t0 = ctx.currentTime - q * spq;
+    this.segments.push({ at: ctx.currentTime, t0: this.t0, spq });
+  }
+
+  /** Score position (quarter notes) sounding at audio time `time`. */
+  positionAt(time) {
+    let seg = this.segments[0];
+    for (const s of this.segments) if (s.at <= time) seg = s;
+    return (time - seg.t0) / seg.spq;
   }
 
   _schedule() {
@@ -153,6 +162,8 @@ export class ScorePlayer {
         // loop: restart one beat after the end
         const endQ = this.events[this.to].q + 1;
         this.t0 = this.t0 + (endQ - this.events[this.from].q) * this.spq;
+        this.segments.push({ at: this.t0 + this.events[this.from].q * this.spq - 0.5 * this.spq, t0: this.t0, spq: this.spq });
+        if (this.segments.length > 50) this.segments.splice(1, 1);
         this.next = this.from;
       }
       const e = this.events[this.next];

@@ -78,11 +78,10 @@ export const defaultSettings = {
   autoLocate: true,
   sensitivity: 1,
   wakeLock: true,
-  perLine: 'auto',
-  paper: 'ivory',
-  noteNames: true,
-  halfBpm: 46,      // reference playback tempo (half notes per minute)
-  metronome: false,
+  noteNames: true,  // note names written on the falling notes
+  speed: 70,        // % of a typical performance tempo (half note = 54/min)
+  wait: true,       // notes wait at the line until played
+  lookahead: 3.2,   // seconds of music visible above the line
 };
 
 export function loadSettings() {

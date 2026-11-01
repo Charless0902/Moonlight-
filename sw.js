@@ -1,6 +1,6 @@
-// Offline support: the whole app (score, code, piano sound) is cached on
+// Offline support: the whole app (note data, code, piano sound) is cached on
 // first visit so it works at the piano without a connection.
-const VERSION = 'moonlight-v1';
+const VERSION = 'moonlight-v2';
 const CORE = [
   './',
   'index.html',
@@ -11,14 +11,10 @@ const CORE = [
   'js/audio.js',
   'js/capture-worklet.js',
   'js/piano.js',
-  'js/score-view.js',
-  'js/keyboard.js',
+  'js/roll.js',
   'js/store.js',
   'js/stats.js',
   'data/score.json',
-  'data/score-2.svg',
-  'data/score-3.svg',
-  'data/score-4.svg',
   'icons/icon-192.png',
   'icons/apple-touch-icon.png',
 ];

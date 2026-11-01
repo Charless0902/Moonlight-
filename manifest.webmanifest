@@ -1,11 +1,11 @@
 {
   "name": "Moonlight Practice",
   "short_name": "Moonlight",
-  "description": "Practise Beethoven's Moonlight Sonata, 1st movement: the score follows your playing, shows what comes next and records your takes.",
+  "description": "Learn Beethoven's Moonlight Sonata, 1st movement, with falling notes: it listens to your piano, waits for you, records your takes and shows what to work on.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "orientation": "any",
+  "orientation": "landscape",
   "background_color": "#0b1120",
   "theme_color": "#0b1120",
   "icons": [

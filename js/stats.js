@@ -5,6 +5,10 @@
 //   ['w', t, expected, heard]     a wrong note was heard where `expected` was due
 //   ['r', t, pos, prevPos]        the follower relocated (player jumped)
 
+// 100% speed = half note at 54 per minute, a typical performance tempo
+export const REF_HALF = 54;
+const pct = (half) => Math.round((half / REF_HALF) * 100);
+
 const median = (a) => {
   if (!a.length) return null;
   const s = [...a].sort((x, y) => x - y);
@@ -133,19 +137,22 @@ function tips({ played, tempo, lo, hi, evenness, ranges, totalWrong, totalHes })
     const what = [w ? `${w} wrong note${w > 1 ? 's' : ''}` : '', h ? `${h} hesitation${h > 1 ? 's' : ''}` : '']
       .filter(Boolean).join(' and ') || 'uneven triplets';
     const label = a === b ? `m. ${a}` : `mm. ${a}–${b}`;
-    out.push(`${label}: ${what}. Loop this spot slowly (try half = ${Math.max(30, Math.round((tempo || 46) * 0.75))}) until it feels easy, then speed up.`);
+    out.push(`${label}: ${what}. Loop this spot at a slower speed (try ${Math.max(30, Math.round(pct(tempo || 38) * 0.75 / 5) * 5)}%) with “Wait for me” on, until it feels easy. Then speed up.`);
   }
   if (lo && hi && hi - lo > 10) {
-    out.push(`Your tempo moved between half = ${Math.round(lo)} and ${Math.round(hi)}. Adagio sostenuto wants a calm, steady pulse — try the metronome.`);
+    out.push(`Your speed went up and down (between ${pct(lo)}% and ${pct(hi)}%). This piece wants a calm, steady pulse: turn “Wait for me” off so the notes fall at an even speed, and play along with them.`);
   }
   if (evenness !== null && evenness < 75) {
-    out.push('The triplets are a bit uneven. Practise the right hand alone, listening for three equal notes per beat with no accents.');
+    out.push('The flowing three-note groups (right hand) are a bit uneven. Play the right hand alone and aim for three equal notes per beat, all equally soft.');
   }
-  if (tempo && tempo > 66) {
-    out.push(`At half = ${Math.round(tempo)} you are on the fast side. Beethoven marks Adagio sostenuto; most pianists take half = 50–60.`);
+  if (tempo && pct(tempo) > 120) {
+    out.push(`At ${pct(tempo)}% you are on the fast side. Beethoven asks for a slow, sustained tempo (Adagio sostenuto); around 90–110% is typical.`);
   }
   if (!totalWrong && !totalHes && played.length >= 8) {
-    out.push('Clean run. Next goal: shape the melody — let the top voice sing above the quiet triplets.');
+    out.push('Clean run. Next goal: shape the melody: let the top notes sing a little louder than the quiet flowing notes underneath.');
+  }
+  if (!out.length) {
+    out.push('No problems found in these bars. Raise the speed by 5–10%, or try a longer section.');
   }
   return out;
 }

@@ -1,10 +1,9 @@
-import { Analyzer, Follower, LO, midiName } from './engine.js';
+import { Analyzer, Follower, midiName } from './engine.js';
 import { Mic, unlockAudio } from './audio.js';
 import { Piano, ScorePlayer } from './piano.js';
-import { ScoreView } from './score-view.js';
-import { Keyboard } from './keyboard.js';
+import { FallingNotes } from './roll.js';
 import * as store from './store.js';
-import { computeReport, aggregate, positionAt } from './stats.js';
+import { computeReport, aggregate, REF_HALF } from './stats.js';
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -16,42 +15,48 @@ const PRESETS = [
   { label: 'First theme', from: 5, to: 22 },
   { label: 'Middle section', from: 23, to: 41 },
   { label: 'Return of the theme', from: 42, to: 59 },
-  { label: 'Coda', from: 60, to: 69 },
+  { label: 'Ending', from: 60, to: 69 },
 ];
+const LEAD_SECONDS = 2.2;    // how far above the line the first notes start
 
 const app = {
   score: null,
-  settings: store.loadSettings(),
+  settings: { ...store.defaultSettings, speed: 70, wait: true, lookahead: 3.2, ...store.loadSettings() },
   section: { from: 1, to: 69, loop: false },
   mode: 'idle',          // idle | starting | running | stopping | listening | replay
   view: 'practice',
   firstEv: [], lastEv: [],
+  qv: 0,                 // score position (quarter notes) at the line
+  wrong: new Set(),      // events flagged wrong in the current take
+  dirty: true,
 };
+
+const spq = () => 30 / ((REF_HALF * app.settings.speed) / 100);   // seconds per quarter note
+const pctOf = (half) => Math.round((half / REF_HALF) * 100);
 
 // ------------------------------------------------------------------ boot
 async function boot() {
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     navigator.serviceWorker.register('sw.js').catch((e) => console.warn('SW', e));
   }
-  applyPaper();
   const res = await fetch(new URL('../data/score.json', import.meta.url));
   app.score = await res.json();
-  const nM = app.score.measures.length;
   app.score.events.forEach((e, i) => {
     if (app.firstEv[e.m] === undefined) app.firstEv[e.m] = i;
     app.lastEv[e.m] = i;
   });
-  app.section.to = nM;
+  app.section.to = app.score.measures.length;
 
-  app.view_ = new ScoreView($('#score-scroll'), $('#score'), app.score);
-  app.view_.onMeasureTap = onMeasureTap;
-  app.kb = new Keyboard($('#keyboard'));
-  await relayout();
-  window.addEventListener('resize', debounce(relayout, 250));
+  app.roll = new FallingNotes($('#roll'), app.score);
+  app.roll.lookahead = app.settings.lookahead;
+  app.roll.showNames = app.settings.noteNames;
+  new ResizeObserver(() => { app.roll.resize(); app.dirty = true; }).observe($('#stage'));
 
   wireUi();
   updateSectionUi();
+  updateSpeedUi();
   showIdle();
+  maybeRotateHint();
   maybeInstallHint();
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
@@ -59,26 +64,90 @@ async function boot() {
       if (app.mode === 'running' || app.mode === 'listening') wake(true);
     }
   });
+  app.lastFrame = performance.now();
+  requestAnimationFrame(frame);
 }
 
-function debounce(fn, ms) {
-  let t;
-  return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
+// ------------------------------------------------------------------ the animation loop
+function frame(now) {
+  const dt = Math.min(0.1, (now - app.lastFrame) / 1000);
+  app.lastFrame = now;
+  const ev = app.score.events;
+  const sec = sectionEvents();
+  let pos = -1, next = -1, waiting = false, heard = null;
+
+  if (app.mode === 'running' || app.mode === 'stopping') {
+    const fo = app.follower;
+    const started = fo.started;
+    pos = started ? fo.pos : -1;
+    next = started ? fo.pos + 1 : sec.from;
+    if (next > sec.to) next = -1;
+    app.qv += dt / spq();
+    // Notes stop at the line until played (always for the very first note).
+    // Pitch recognition takes ~0.15 s, so as soon as the microphone hears a key
+    // being struck we let the notes keep flowing instead of stuttering; a small
+    // grace margin hides the remaining audio latency.
+    if ((app.settings.wait || !started) && next >= 0) {
+      const struck = app.analyzer.pending.length > 0 && next + 1 <= sec.to;
+      const limitIdx = struck ? next + 1 : next;
+      const qLimit = ev[limitIdx].q + 0.08 / spq();
+      if (app.qv >= qLimit) { app.qv = qLimit; waiting = !struck; }
+    }
+    if (started && pos >= 0) {
+      const qp = ev[pos].q;
+      if (qp - app.qv > 6 || app.qv - qp > 10) app.qv = qp;              // the player jumped
+      else if (qp > app.qv) app.qv += (qp - app.qv) * Math.min(1, dt * 10); // player is ahead: catch up
+    }
+    heard = app.analyzer.spectrum;
+    meter(app.analyzer.level);
+    updateRunHud();
+  } else if (app.mode === 'listening' && app.player && app.player.playing) {
+    app.qv = app.player.positionAt(app.piano.ctx.currentTime);
+  } else if (app.mode === 'replay' && app.replay) {
+    const a = app.replay.audio;
+    app.qv = qvFromLog(app.replay.take, a.currentTime);
+    pos = posFromLog(app.replay.take.log, a.currentTime);
+    next = pos + 1;
+    replayHud();
+  } else if (app.mode === 'idle') {
+    next = sec.from;
+    if (!app.dirty && !app.scrubbing) { requestAnimationFrame(frame); return; }
+  }
+  app.dirty = false;
+  app.roll.render({
+    qv: app.qv, spq: spq(), pos, next, waiting,
+    from: sec.from, to: sec.to, fromBar: app.section.from, toBar: app.section.to,
+    wrong: app.wrong, heard,
+  });
+  setBar(barAt(app.qv));
+  requestAnimationFrame(frame);
 }
 
-async function relayout() {
-  const w = $('#score-scroll').clientWidth;
-  const per = ScoreView.layoutFor(w, app.settings.perLine);
-  await app.view_.load(per);
+function sectionEvents() {
+  return { from: app.firstEv[app.section.from], to: app.lastEv[app.section.to] };
 }
 
-function applyPaper() {
-  $('#score').classList.toggle('night', app.settings.paper === 'night');
+function barAt(q) {
+  const ms = app.score.measures;
+  let n = ms[0].n;
+  for (const m of ms) { if (m.q <= q + 1e-6) n = m.n; else break; }
+  return n;
+}
+
+function setBar(n) {
+  if (app.shownBar === n) return;
+  app.shownBar = n;
+  $('#st-measure').textContent = n;
+}
+
+function meter(level) {
+  const w = `${Math.min(100, Math.round(Math.sqrt(level) * 100))}%`;
+  if (app.meterW !== w) { app.meterW = w; $('#meter-bar').style.width = w; }
 }
 
 // ------------------------------------------------------------------ UI wiring
 function wireUi() {
-  $$('.tabs button').forEach((b) => b.addEventListener('click', () => showView(b.dataset.view)));
+  $$('.rail button[data-view]').forEach((b) => b.addEventListener('click', () => showView(b.dataset.view)));
   $('#btn-go').addEventListener('click', () => {
     if (app.mode === 'running') stopPractice();
     else if (app.mode === 'idle' || app.mode === 'listening') startPractice();
@@ -88,6 +157,23 @@ function wireUi() {
   $('#btn-settings').addEventListener('click', () => { fillSettings(); openSheet('#sheet-settings'); });
   $('#backdrop').addEventListener('click', closeSheets);
   $$('[data-close]').forEach((b) => b.addEventListener('click', closeSheets));
+
+  // speed and wait
+  const step = (d) => {
+    app.settings.speed = Math.max(30, Math.min(130, app.settings.speed + d));
+    store.saveSettings(app.settings);
+    updateSpeedUi();
+    if (app.player && app.mode === 'listening') app.player.setTempo(spq());
+    if (app.mode === 'idle') { app.qv = startQ(); app.dirty = true; }
+  };
+  $('#sp-down').addEventListener('click', () => step(-5));
+  $('#sp-up').addEventListener('click', () => step(5));
+  $('#btn-wait').addEventListener('click', () => {
+    app.settings.wait = !app.settings.wait;
+    store.saveSettings(app.settings);
+    updateSpeedUi();
+    toast(app.settings.wait ? 'Notes will wait at the line until you play them' : 'Notes fall at a steady speed: keep up with them');
+  });
 
   // section sheet
   const pre = $('#presets');
@@ -109,17 +195,6 @@ function wireUi() {
   }));
   $('#sec-loop').addEventListener('change', (e) => { app.section.loop = e.target.checked; updateSectionUi(); });
 
-  // tempo for listening
-  const ts = $('#tempo-slider');
-  ts.value = app.settings.halfBpm;
-  $('#tempo-val').textContent = app.settings.halfBpm;
-  ts.addEventListener('input', () => {
-    app.settings.halfBpm = Number(ts.value);
-    $('#tempo-val').textContent = ts.value;
-    if (app.player) app.player.setTempo(30 / app.settings.halfBpm);
-    store.saveSettings(app.settings);
-  });
-
   // settings
   const bindToggle = (id, key, after) => $(id).addEventListener('change', (e) => {
     app.settings[key] = e.target.checked; store.saveSettings(app.settings); if (after) after();
@@ -127,19 +202,22 @@ function wireUi() {
   bindToggle('#set-record', 'record');
   bindToggle('#set-autolocate', 'autoLocate');
   bindToggle('#set-wake', 'wakeLock');
-  bindToggle('#set-names', 'noteNames', () => showPosition(app.lastShown ?? -1, false));
+  bindToggle('#set-wait', 'wait', updateSpeedUi);
+  bindToggle('#set-names', 'noteNames', () => { app.roll.showNames = app.settings.noteNames; app.dirty = true; });
   $('#set-sens').addEventListener('input', (e) => {
     app.settings.sensitivity = Number(e.target.value); store.saveSettings(app.settings);
     if (app.analyzer) app.analyzer.sensitivity = app.settings.sensitivity;
   });
-  const bindSeg = (id, key, after) => $(id).addEventListener('click', (e) => {
+  $('#set-ahead').addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
-    app.settings[key] = b.dataset.v; store.saveSettings(app.settings);
-    fillSettings(); after();
+    app.settings.lookahead = Number(b.dataset.v);
+    store.saveSettings(app.settings);
+    app.roll.lookahead = app.settings.lookahead;
+    if (app.mode === 'idle') app.qv = startQ();
+    app.dirty = true;
+    fillSettings();
   });
-  bindSeg('#set-perline', 'perLine', relayout);
-  bindSeg('#set-paper', 'paper', applyPaper);
   $('#set-clear').addEventListener('click', async () => {
     if (!confirm('Delete all takes and recordings on this device?')) return;
     await store.clearAll();
@@ -155,9 +233,55 @@ function wireUi() {
   });
   $('#rp-seek').addEventListener('input', (e) => {
     const a = app.replay && app.replay.audio;
-    if (a && a.duration) a.currentTime = (e.target.value / 1000) * a.duration;
+    const d = app.replay && (isFinite(a.duration) ? a.duration : app.replay.take.duration);
+    if (a && d) a.currentTime = (e.target.value / 1000) * d;
   });
   $('#rp-close').addEventListener('click', exitReplay);
+
+  // drag the notes to choose where to start
+  const canvas = $('#roll');
+  canvas.addEventListener('pointerdown', (e) => {
+    if (app.mode !== 'idle') return;
+    app.scrubbing = { y: e.clientY, q: app.qv, moved: false };
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    const s = app.scrubbing;
+    if (!s) return;
+    const dy = e.clientY - s.y;
+    if (Math.abs(dy) > 6) s.moved = true;
+    const total = app.score.totalQ;
+    app.qv = Math.max(-2, Math.min(total, s.q + dy / app.roll.pxPerQ(spq())));
+    app.dirty = true;
+  });
+  const endScrub = () => {
+    const s = app.scrubbing;
+    app.scrubbing = null;
+    if (!s || !s.moved) return;
+    // start from the bar whose beginning is nearest the line
+    let best = app.score.measures[0];
+    for (const m of app.score.measures) if (Math.abs(m.q - app.qv) < Math.abs(best.q - app.qv)) best = m;
+    const n = best.n;
+    const to = app.section.to >= n && !isWhole() ? app.section.to : app.score.measures.length;
+    setSection(n, to);
+    toast(n === 1 ? 'Starting from the beginning' : `Starting from bar ${n}`);
+  };
+  canvas.addEventListener('pointerup', endScrub);
+  canvas.addEventListener('pointercancel', endScrub);
+
+  $('#rotate-ok').addEventListener('click', () => {
+    $('#rotate').hidden = true;
+    try { sessionStorage.setItem('moonlight-portrait-ok', '1'); } catch { /* */ }
+  });
+  matchMedia('(orientation: portrait)').addEventListener('change', maybeRotateHint);
+}
+
+function updateSpeedUi() {
+  $('#sp-val').textContent = `${app.settings.speed}%`;
+  const w = $('#btn-wait');
+  w.classList.toggle('on', app.settings.wait);
+  w.setAttribute('aria-pressed', String(app.settings.wait));
+  app.dirty = true;
 }
 
 function fillSettings() {
@@ -166,19 +290,20 @@ function fillSettings() {
   $('#set-autolocate').checked = s.autoLocate;
   $('#set-wake').checked = s.wakeLock;
   $('#set-names').checked = s.noteNames;
+  $('#set-wait').checked = s.wait;
   $('#set-sens').value = s.sensitivity;
-  $$('#set-perline button').forEach((b) => b.classList.toggle('on', b.dataset.v === String(s.perLine)));
-  $$('#set-paper button').forEach((b) => b.classList.toggle('on', b.dataset.v === s.paper));
+  $$('#set-ahead button').forEach((b) => b.classList.toggle('on', Number(b.dataset.v) === Number(s.lookahead)));
 }
 
 function showView(v) {
-  if (app.mode === 'running' && v !== 'practice') { toast('Stop the take first'); return; }
+  if ((app.mode === 'running' || app.mode === 'starting') && v !== 'practice') { toast('Stop first'); return; }
+  if (app.mode === 'listening' && v !== 'practice') stopListen();
   app.view = v;
   $$('.view').forEach((el) => el.classList.toggle('active', el.id === 'view-' + v));
-  $$('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
+  $$('.rail button[data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
   if (v === 'takes') renderTakes();
   if (v === 'progress') renderProgress();
-  if (v === 'practice') requestAnimationFrame(() => relayout());
+  if (v === 'practice') requestAnimationFrame(() => { app.roll.resize(); app.dirty = true; });
 }
 
 function openSheet(sel) {
@@ -191,7 +316,7 @@ function openSheet(sel) {
 function closeSheets() {
   $$('.sheet').forEach((s) => { s.hidden = true; });
   $('#backdrop').hidden = true;
-  if (app.reportAudio) { app.reportAudio.pause(); }
+  if (app.reportAudio) app.reportAudio.pause();
 }
 
 let toastTimer;
@@ -201,6 +326,16 @@ function toast(msg, ms = 2200) {
   t.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove('show'), ms);
+}
+
+let coachTimer;
+function coach(html, ms = 0) {
+  const c = $('#coach');
+  clearTimeout(coachTimer);
+  if (!html) { c.classList.remove('show'); return; }
+  c.innerHTML = html;
+  c.classList.add('show');
+  if (ms) coachTimer = setTimeout(() => c.classList.remove('show'), ms);
 }
 
 // ------------------------------------------------------------------ section
@@ -226,61 +361,22 @@ function updateSectionUi() {
   if (loop) label += ' ⟲';
   $('#section-label').textContent = label;
   $('#btn-section').classList.toggle('on', !isWhole() || loop);
-  app.view_.setSection(from, to);
+  app.dirty = true;
 }
 
-function onMeasureTap(n) {
-  if (app.mode === 'running') {
-    // manual re-sync: "I'm here"
-    app.follower.jumpTo(app.firstEv[n]);
-    showPosition(app.firstEv[n] - 1);
-    toast(`Following from bar ${n}`);
-    return;
-  }
-  if (app.mode !== 'idle') return;
-  const to = app.section.to >= n && !isWhole() ? app.section.to : app.score.measures.length;
-  setSection(n, to);
-  toast(`Start from bar ${n}`);
+// position so the section's first notes sit a little above the line
+function startQ() {
+  const q0 = app.score.events[sectionEvents().from].q;
+  return q0 - LEAD_SECONDS / spq();
 }
 
-// ------------------------------------------------------------------ position display
 function showIdle() {
-  const fe = app.firstEv[app.section.from];
-  app.view_.clearMarks();
-  app.view_.setUpcoming(fe);
-  showNext(fe, true);
-  $('#st-measure').textContent = app.section.from;
-  $('#st-tempo').textContent = '–';
-  app.lastShown = fe - 1;
-}
-
-function showPosition(pos, scroll = true) {
-  app.lastShown = pos;
-  const ev = app.score.events;
-  if (pos >= 0) {
-    app.view_.setNow(pos, scroll);
-    $('#st-measure').textContent = ev[pos].m;
-  }
-  showNext(pos + 1, pos < 0);
-}
-
-function showNext(i, first) {
-  const ev = app.score.events;
-  const box = $('#st-next');
-  $('#st-next-label').textContent = first ? 'First' : 'Next';
-  if (i >= ev.length || i < 0) {
-    box.innerHTML = '<span class="more">End of the movement</span>';
-    app.kb.setNext([], []);
-    return;
-  }
-  const notes = ev[i].n;
-  app.kb.setNext(notes.map((n) => [n[0], n[1]]), (ev[i + 1] ? ev[i + 1].n : []).map((n) => [n[0], n[1]]));
-  if (!app.settings.noteNames) { box.innerHTML = '<span class="more">see the keyboard</span>'; return; }
-  const lh = notes.filter((n) => n[1] === 2).map((n) => n[0]);
-  const rh = notes.filter((n) => n[1] !== 2).map((n) => n[0]);
-  const chip = (ms, cls, h) => ms.length
-    ? `<span class="note-chip ${cls}"><span class="h">${h}</span>${ms.map((m) => midiName(m)).join(' ')}</span>` : '';
-  box.innerHTML = chip(rh, 'rh', 'RH') + chip(lh, 'lh', 'LH');
+  app.wrong = new Set();
+  app.qv = startQ();
+  app.dirty = true;
+  $('#st-live').textContent = '';
+  $('#hud-right').innerHTML = '';
+  coach('<b>Tap Start</b> and play each note when it reaches the line.<br>Drag the notes up or down to choose where to begin.', 0);
 }
 
 // ------------------------------------------------------------------ practice
@@ -288,6 +384,7 @@ async function startPractice() {
   if (app.mode === 'listening') stopListen();
   if (app.mode !== 'idle') return;
   setMode('starting');
+  coach('');
   const mic = new Mic();
   try {
     await mic.start({ record: app.settings.record });
@@ -302,23 +399,18 @@ async function startPractice() {
   }
   hideBanner();
   app.mic = mic;
-  const ev = app.score.events;
-  const from = app.firstEv[app.section.from];
-  const to = app.lastEv[app.section.to];
+  const { from, to } = sectionEvents();
   app.analyzer = new Analyzer(mic.sampleRate, { sensitivity: app.settings.sensitivity });
   app.follower = new Follower(app.score, { from, to, autoLocate: app.settings.autoLocate });
-  app.run = { log: [], t0: performance.now(), heard: 0, wrong: 0, passes: 0, lastWrongAt: 0, endTimer: null };
-  app.view_.clearMarks();
-  app.view_.setUpcoming(from);
-  showNext(from, true);
+  app.run = { log: [], t0: performance.now(), heard: 0, wrong: 0, passes: 0, lastWrongAt: 0, endTimer: null, frame: 0 };
+  app.wrong = new Set();
+  app.qv = startQ();
   mic.onSamples = (buf) => {
     for (const o of app.analyzer.push(buf)) onOnset(o);
   };
   wake(true);
   setMode('running');
-  $('#st-live').textContent = 'Listening… start playing whenever you are ready.';
-  loop();
-  void ev;
+  coach('Play the lit keys when the notes reach the line', 3500);
 }
 
 function onOnset(o) {
@@ -334,7 +426,6 @@ function onOnset(o) {
       run.heard += r.pos - r.from + 1;
     }
     if (r.wrong) onWrong(r.wrong, t);
-    run.pending = r.pos;
     if (r.pos >= app.follower.to) onSectionEnd();
   } else if (r.type === 'wrong') {
     onWrong(r, t);
@@ -346,57 +437,45 @@ function onWrong(w, t) {
   run.log.push(['w', t, w.expected, w.heard]);
   run.wrong++;
   run.lastWrongAt = performance.now();
-  run.wrongMsg = `Heard ${midiName(w.heard)} — expected ${app.score.events[w.expected].n.map((n) => midiName(n[0])).join(' ')}`;
-  app.view_.markWrong(w.expected);
-  app.kb.flash(w.heard);
+  const want = app.score.events[w.expected].n.map((n) => midiName(n[0])).join(' + ');
+  run.wrongMsg = `Heard ${midiName(w.heard)}: the note was ${want}`;
+  app.wrong.add(w.expected);
+  app.roll.flash(w.heard);
 }
 
 function onSectionEnd() {
   const run = app.run;
   if (app.section.loop) {
     run.passes++;
-    toast(`Pass ${run.passes} done — again from bar ${app.section.from}`);
+    toast(`Pass ${run.passes} done. Again from bar ${app.section.from}`);
     setTimeout(() => {
       if (app.mode !== 'running') return;
       app.follower.reset();
-      app.view_.clearMarks();
-      app.view_.setUpcoming(app.firstEv[app.section.from]);
-      showNext(app.firstEv[app.section.from], true);
+      app.wrong = new Set();
+      app.qv = startQ();
     }, 900);
     return;
   }
   clearTimeout(run.endTimer);
-  run.endTimer = setTimeout(() => { if (app.mode === 'running') stopPractice(); }, 3500);
-  toast(isWhole() ? 'Bravo — that is the whole movement!' : 'End of the section');
+  run.endTimer = setTimeout(() => { if (app.mode === 'running') stopPractice(); }, 3000);
+  toast(isWhole() ? 'Bravo! That is the whole movement!' : 'End of the section');
 }
 
-function loop() {
-  if (app.mode !== 'running') {
-    $('#meter-bar').style.width = '0%';
-    app.kb.clearHeard();
-    return;
-  }
+function updateRunHud() {
   const run = app.run;
-  const an = app.analyzer;
-  $('#meter-bar').style.width = `${Math.min(100, Math.round(Math.sqrt(an.level) * 100))}%`;
-  run.frame = (run.frame || 0) + 1;
-  if (run.frame % 2 === 0) app.kb.setHeard(an.spectrum, LO);
-  if (run.pending !== undefined && run.pending !== app.lastShown) showPosition(run.pending);
-  const spq = app.follower.tempo();
-  $('#st-tempo').textContent = spq ? Math.round(30 / spq) : '–';
-  if (run.frame % 10 === 0) {
-    const el = $('#st-live');
-    if (performance.now() - run.lastWrongAt < 2200 && run.wrongMsg) {
-      el.innerHTML = `<span class="wrongmsg">${esc(run.wrongMsg)}</span>`;
-    } else {
-      const secs = Math.floor((performance.now() - run.t0) / 1000);
-      const started = app.follower.started;
-      el.textContent = started
-        ? `${fmtTime(secs)} · ${run.heard} notes · ${run.wrong} wrong${run.passes ? ` · pass ${run.passes + 1}` : ''}`
-        : `${fmtTime(secs)} · waiting for the first notes…`;
-    }
+  run.frame++;
+  if (run.frame % 10) return;
+  const el = $('#st-live');
+  if (performance.now() - run.lastWrongAt < 2400 && run.wrongMsg) {
+    el.innerHTML = `<span class="wrongmsg">${esc(run.wrongMsg)}</span>`;
+  } else {
+    const secs = Math.floor((performance.now() - run.t0) / 1000);
+    el.textContent = app.follower.started
+      ? `${fmtTime(secs)} · ${run.heard} notes · ${run.wrong} wrong${run.passes ? ` · pass ${run.passes + 1}` : ''}`
+      : `${fmtTime(secs)} · listening… play the first notes`;
   }
-  requestAnimationFrame(loop);
+  const s = app.follower.tempo();
+  $('#hud-right').innerHTML = s ? `your speed<b>${pctOf(30 / s)}%</b>` : '';
 }
 
 async function stopPractice() {
@@ -405,21 +484,19 @@ async function stopPractice() {
   clearTimeout(app.run.endTimer);
   const rec = await app.mic.stop();
   wake(false);
+  meter(0);
   const run = app.run;
   const duration = (performance.now() - run.t0) / 1000;
   const report = computeReport(app.score, run.log, duration);
   setMode('idle');
-  $('#st-live').textContent = 'Tap Start, then play. The score follows you.';
-  if (!report.measuresPlayed && duration < 4) {
-    showIdle();
-    toast('Nothing recorded');
-    return;
-  }
+  showIdle();
+  if (!report.measuresPlayed && duration < 4) { toast('Nothing recorded'); return; }
   const take = {
     id: Date.now().toString(36),
     date: Date.now(),
     duration,
     section: { ...app.section },
+    speed: app.settings.speed,
     log: run.log,
     report,
     hasAudio: !!rec,
@@ -439,16 +516,19 @@ function setMode(m) {
   go.classList.toggle('running', m === 'running' || m === 'stopping');
   go.querySelector('.txt').textContent = m === 'running' ? 'Stop' : m === 'starting' ? 'Starting…' : m === 'stopping' ? 'Saving…' : 'Start';
   go.disabled = m === 'starting' || m === 'stopping';
+  const busy = m === 'running' || m === 'starting' || m === 'stopping';
   $('#btn-listen').classList.toggle('on', m === 'listening');
-  $('#btn-listen').disabled = m === 'running' || m === 'starting' || m === 'stopping';
-  $('#btn-section').disabled = m === 'running' || m === 'starting' || m === 'stopping';
-  $('#tempo-row').hidden = m !== 'listening';
+  $('#btn-listen').querySelector('span').textContent = m === 'listening' ? 'Stop' : 'Listen';
+  $('#btn-listen').disabled = busy;
+  $('#btn-section').disabled = busy;
+  app.dirty = true;
 }
 
 // ------------------------------------------------------------------ listening (reference playback)
 async function toggleListen() {
   if (app.mode === 'listening') { stopListen(); return; }
   if (app.mode !== 'idle') return;
+  coach('');
   await unlockAudio();
   if (!app.piano) app.piano = new Piano();
   if (!app.piano.ready) {
@@ -463,17 +543,14 @@ async function toggleListen() {
   }
   if (!app.player) {
     app.player = new ScorePlayer(app.piano, app.score);
-    app.player.onEvent = (i) => showPosition(i);
     app.player.onEnd = () => stopListen();
   }
-  const from = app.firstEv[app.section.from];
-  const to = app.lastEv[app.section.to];
-  app.view_.clearMarks();
+  const { from, to } = sectionEvents();
+  app.wrong = new Set();
   setMode('listening');
   wake(true);
-  $('#st-live').textContent = app.section.loop ? 'Playing the section on a loop' : 'Listen and follow the score';
-  $('#st-tempo').textContent = app.settings.halfBpm;
-  app.player.start(from, to, 30 / app.settings.halfBpm, app.section.loop);
+  $('#st-live').textContent = app.section.loop ? 'Listening on a loop. Watch the keys light up' : 'Listen and watch the keys light up';
+  app.player.start(from, to, spq(), app.section.loop);
 }
 
 function stopListen() {
@@ -481,12 +558,36 @@ function stopListen() {
   if (app.mode === 'listening') {
     setMode('idle');
     wake(false);
-    $('#st-live').textContent = 'Tap Start, then play. The score follows you.';
     showIdle();
   }
 }
 
-// ------------------------------------------------------------------ replay a take on the score
+// ------------------------------------------------------------------ replay a take with the falling notes
+function posFromLog(log, t) {
+  let pos = -1;
+  for (const e of log) {
+    if (e[1] > t) break;
+    if (e[0] === 'a' || e[0] === 'r') pos = e[2];
+  }
+  return pos;
+}
+
+function qvFromLog(take, t) {
+  const ev = app.score.events;
+  const s = take.report && take.report.tempo ? 30 / take.report.tempo : spq();
+  let a = null, b = null;
+  for (const e of take.log) {
+    if (e[0] !== 'a' && e[0] !== 'r') continue;
+    if (e[1] <= t) a = e; else { b = e; break; }
+  }
+  if (!a && !b) return 0;
+  if (!a) return ev[b[2]].q - (b[1] - t) / s;
+  if (!b || b[0] === 'r') return ev[a[2]].q + Math.min(1, (t - a[1]) / s);
+  const qa = ev[a[2]].q, qb = ev[b[2]].q;
+  if (qb <= qa) return qa;
+  return qa + ((qb - qa) * (t - a[1])) / Math.max(1e-3, b[1] - a[1]);
+}
+
 async function enterReplay(take) {
   closeSheets();
   showView('practice');
@@ -498,28 +599,27 @@ async function enterReplay(take) {
   audio.preload = 'auto';
   app.replay = { take, audio, url };
   setMode('replay');
+  coach('');
   $('#controls').hidden = true;
   $('#replay').hidden = false;
-  app.view_.clearMarks();
-  for (const e of take.log) if (e[0] === 'w') app.view_.markWrong(e[2]);
+  app.wrong = new Set(take.log.filter((e) => e[0] === 'w').map((e) => e[2]));
   $('#st-live').textContent = `Take from ${fmtDate(take.date)}`;
-  $('#st-tempo').textContent = take.report && take.report.tempo ? Math.round(take.report.tempo) : '–';
-  audio.addEventListener('play', () => { $('#rp-play').classList.add('playing'); replayLoop(); });
+  $('#hud-right').innerHTML = take.report && take.report.tempo ? `speed<b>${pctOf(take.report.tempo)}%</b>` : '';
+  audio.addEventListener('play', () => $('#rp-play').classList.add('playing'));
   audio.addEventListener('pause', () => $('#rp-play').classList.remove('playing'));
   audio.addEventListener('ended', () => $('#rp-play').classList.remove('playing'));
   audio.play().catch(() => { /* needs another tap */ });
 }
 
-function replayLoop() {
+function replayHud() {
   const r = app.replay;
-  if (!r || r.audio.paused) return;
   const a = r.audio;
-  const pos = positionAt(r.take.log, a.currentTime);
-  if (pos !== app.lastShown && pos >= 0) showPosition(pos);
   const d = isFinite(a.duration) ? a.duration : r.take.duration;
-  $('#rp-seek').value = d ? Math.round((a.currentTime / d) * 1000) : 0;
-  $('#rp-time').textContent = fmtTime(Math.floor(a.currentTime));
-  requestAnimationFrame(replayLoop);
+  const v = d ? Math.round((a.currentTime / d) * 1000) : 0;
+  const seek = $('#rp-seek');
+  if (document.activeElement !== seek && Number(seek.value) !== v) seek.value = v;
+  const tm = fmtTime(Math.floor(a.currentTime));
+  if (app.rpTime !== tm) { app.rpTime = tm; $('#rp-time').textContent = tm; }
 }
 
 function exitReplay() {
@@ -530,7 +630,6 @@ function exitReplay() {
   $('#controls').hidden = false;
   $('#rp-play').classList.remove('playing');
   setMode('idle');
-  $('#st-live').textContent = 'Tap Start, then play. The score follows you.';
   showIdle();
 }
 
@@ -547,9 +646,9 @@ function ring(v, big = false) {
 async function openReport(take) {
   const r = take.report;
   const nM = app.score.measures.length;
-  const tempo = r.tempo ? `${Math.round(r.tempo)}` : '–';
-  const range = r.tempoLo && r.tempoHi && Math.round(r.tempoHi) !== Math.round(r.tempoLo)
-    ? `${Math.round(r.tempoLo)}–${Math.round(r.tempoHi)}` : '';
+  const speed = r.tempo ? `${pctOf(r.tempo)}%` : '–';
+  const range = r.tempoLo && r.tempoHi && pctOf(r.tempoHi) - pctOf(r.tempoLo) >= 5
+    ? `between ${pctOf(r.tempoLo)}% and ${pctOf(r.tempoHi)}%` : 'nice and steady';
   const strip = r.measures.map((m, i) =>
     `<button class="${scoreClass(m ? m.score : null)}" data-m="${i + 1}" title="Bar ${i + 1}${m ? `: ${m.score}` : ''}" aria-label="Bar ${i + 1}${m ? ` score ${m.score}` : ' not played'}"></button>`).join('');
   const focus = r.focus && r.focus[0];
@@ -562,39 +661,42 @@ async function openReport(take) {
       </div>
     </div>
     <div class="tiles">
-      <div class="tile"><div class="k">Notes</div><div class="v">${r.accuracy}%</div><div class="s">${r.notes} in the bars played</div></div>
-      <div class="tile"><div class="k">Wrong notes</div><div class="v">${r.wrong}</div><div class="s">${r.hesitations} hesitation${r.hesitations === 1 ? '' : 's'}</div></div>
-      <div class="tile"><div class="k">Tempo (half)</div><div class="v">${tempo}</div><div class="s">${range ? `range ${range}` : 'steady'}</div></div>
-      <div class="tile"><div class="k">Even triplets</div><div class="v">${r.evenness === null ? '–' : r.evenness + '%'}</div><div class="s">pulse steadiness</div></div>
+      <div class="tile"><div class="k">Right notes</div><div class="v">${r.accuracy}%</div><div class="s">${r.notes} notes in the bars played</div></div>
+      <div class="tile"><div class="k">Wrong notes</div><div class="v">${r.wrong}</div><div class="s">${r.hesitations} long pause${r.hesitations === 1 ? '' : 's'}</div></div>
+      <div class="tile"><div class="k">Your speed</div><div class="v">${speed}</div><div class="s">${range}</div></div>
+      <div class="tile"><div class="k">Even rhythm</div><div class="v">${r.evenness === null ? '–' : r.evenness + '%'}</div><div class="s">how steady the flow was</div></div>
     </div>
-    <h3 class="rh">Bar by bar</h3>
-    <div class="rep-strip" id="rep-strip">${strip}</div>
-    <div class="rep-axis"><span>1</span><span>23</span><span>42</span><span>${nM}</span></div>
-    <h3 class="rh">What to work on</h3>
-    <ul class="tips">${r.tips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>
-    ${take.hasAudio ? `
-    <h3 class="rh">Recording</h3>
-    <div class="player">
-      <button class="round" id="rep-play" aria-label="Play recording">
-        <svg viewBox="0 0 24 24" class="i-play"><path d="M8 5v14l11-7z"/></svg>
-        <svg viewBox="0 0 24 24" class="i-pause"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>
-      </button>
-      <input type="range" id="rep-seek" min="0" max="1000" value="0" aria-label="Seek">
-      <span class="time" id="rep-time">0:00</span>
+    <div class="rep-cols">
+      <div>
+        <div class="rh">Bar by bar</div>
+        <div class="rep-strip" id="rep-strip">${strip}</div>
+        <div class="rep-axis"><span>bar 1</span><span>23</span><span>42</span><span>${nM}</span></div>
+        ${take.hasAudio ? `
+        <div class="rh">Recording</div>
+        <div class="player">
+          <button class="round" id="rep-play" aria-label="Play recording">
+            <svg viewBox="0 0 24 24" class="i-play"><path d="M8 5v14l11-7z"/></svg>
+            <svg viewBox="0 0 24 24" class="i-pause"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>
+          </button>
+          <input type="range" id="rep-seek" min="0" max="1000" value="0" aria-label="Seek">
+          <span class="time" id="rep-time">0:00</span>
+        </div>
+        <button class="secondary" id="rep-follow">Watch it back with the falling notes</button>` : ''}
+      </div>
+      <div>
+        <div class="rh">What to work on</div>
+        <ul class="tips">${r.tips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>
+      </div>
     </div>
-    <button class="secondary" id="rep-follow">Play it back on the score</button>` : ''}
     <div class="btn-row">
       ${focus ? `<button class="primary" id="rep-focus">Practise ${focus[0] === focus[1] ? `bar ${focus[0]}` : `bars ${focus[0]}–${focus[1]}`}</button>` : '<button class="primary" data-close-r>Done</button>'}
       <button class="danger" id="rep-del">Delete take</button>
     </div>`;
-  $$('#report h3.rh').forEach((h) => { h.style.cssText = 'font:600 12px/1.2 -apple-system,sans-serif;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:20px 0 6px'; });
   openSheet('#sheet-report');
 
   $('#rep-strip').addEventListener('click', (e) => {
     const b = e.target.closest('button');
-    if (!b) return;
-    const n = +b.dataset.m;
-    practiseRange(Math.max(1, n), Math.min(nM, n), true);
+    if (b) practiseRange(+b.dataset.m, +b.dataset.m, true);
   });
   const fb = $('#rep-focus');
   if (fb) fb.addEventListener('click', () => practiseRange(focus[0], focus[1], true));
@@ -639,7 +741,6 @@ function practiseRange(from, to, loop) {
   app.section.loop = loop;
   setSection(from, to);
   showView('practice');
-  setTimeout(() => app.view_.scrollToMeasure(from, true), 120);
   toast(`Loop set: ${from === to ? `bar ${from}` : `bars ${from}–${to}`}. Tap Start when ready.`, 2800);
 }
 
@@ -649,7 +750,7 @@ async function renderTakes() {
   let takes = [];
   try { takes = await store.listTakes(); } catch (e) { console.error(e); }
   if (!takes.length) {
-    list.innerHTML = '<div class="empty"><b>No takes yet</b>Go to Practice, tap Start and play. Each run appears here with feedback and its recording.</div>';
+    list.innerHTML = '<div class="empty"><b>No takes yet</b>Go to Play, tap Start and play along. Each run appears here with feedback and its recording.</div>';
     return;
   }
   list.innerHTML = takes.map((t) => {
@@ -658,7 +759,7 @@ async function renderTakes() {
     return `<button class="take" data-id="${esc(t.id)}">
       ${ring(r.overall || 0)}
       <div><div class="t1">${what}</div>
-      <div class="t2">${fmtDate(t.date)} · ${fmtTime(Math.round(t.duration))}${r.tempo ? ` · half = ${Math.round(r.tempo)}` : ''}${r.wrong ? ` · ${r.wrong} wrong` : ''}</div></div>
+      <div class="t2">${fmtDate(t.date)} · ${fmtTime(Math.round(t.duration))}${r.tempo ? ` · speed ${pctOf(r.tempo)}%` : ''}${r.wrong ? ` · ${r.wrong} wrong` : ''}</div></div>
       <span class="chev">›</span></button>`;
   }).join('');
   list.onclick = async (e) => {
@@ -684,7 +785,7 @@ async function renderProgress() {
     <div class="tile"><div class="k">Practice time</div><div class="v">${fmtDuration(total)}</div><div class="s">${takes.length} take${takes.length === 1 ? '' : 's'}</div></div>
     <div class="tile"><div class="k">Day streak</div><div class="v">${streak}</div><div class="s">${days.size} day${days.size === 1 ? '' : 's'} in total</div></div>
     <div class="tile"><div class="k">Best take</div><div class="v">${best || '–'}</div><div class="s">overall score</div></div>
-    <div class="tile"><div class="k">Full run-throughs</div><div class="v">${full}</div><div class="s">bars 1–${nM}</div></div>`;
+    <div class="tile"><div class="k">Whole piece</div><div class="v">${full}</div><div class="s">times played start to finish</div></div>`;
 
   const agg = aggregate(app.score, takes);
   $('#measure-map').innerHTML = agg.map((m) =>
@@ -694,44 +795,42 @@ async function renderProgress() {
     if (b) practiseRange(+b.dataset.m, +b.dataset.m, true);
   };
 
-  // trend
   const recent = takes.filter((t) => t.report && t.report.measuresPlayed).slice(0, 30).reverse();
   if (recent.length < 2) {
-    $('#trend').innerHTML = '<div class="sub" style="margin:4px">Your scores and tempo will appear here after a couple of takes.</div>';
+    $('#trend').innerHTML = '<div class="sub" style="margin:4px">Your scores and speed will appear here after a couple of takes.</div>';
   } else {
     const W = 320, H = 120, P = 20;
     const x = (i) => P + (i * (W - 2 * P)) / (recent.length - 1);
     const y = (v) => H - P - (v / 100) * (H - 2 * P);
-    const tempos = recent.map((t) => t.report.tempo || null);
-    const tv = tempos.filter(Boolean);
-    const tMin = Math.min(...tv, 40) - 2, tMax = Math.max(...tv, 60) + 2;
-    const yt = (v) => H - P - ((v - tMin) / (tMax - tMin)) * (H - 2 * P);
+    const sp = recent.map((t) => (t.report.tempo ? pctOf(t.report.tempo) : null));
+    const sv = sp.filter(Boolean);
+    const sMin = Math.min(...sv, 40) - 5, sMax = Math.max(...sv, 100) + 5;
+    const ys = (v) => H - P - ((v - sMin) / (sMax - sMin)) * (H - 2 * P);
     const sPath = recent.map((t, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(t.report.overall).toFixed(1)}`).join('');
     let tPath = '';
-    tempos.forEach((v, i) => { if (v) tPath += `${tPath ? 'L' : 'M'}${x(i).toFixed(1)},${yt(v).toFixed(1)}`; });
-    $('#trend').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Score and tempo over your recent takes">
+    sp.forEach((v, i) => { if (v) tPath += `${tPath ? 'L' : 'M'}${x(i).toFixed(1)},${ys(v).toFixed(1)}`; });
+    $('#trend').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Score and speed over your recent takes">
       ${[0, 50, 100].map((v) => `<line class="axis" x1="${P}" x2="${W - P}" y1="${y(v)}" y2="${y(v)}"/><text class="lbl" x="2" y="${y(v) + 3}">${v}</text>`).join('')}
       <path class="l-tempo" d="${tPath}"/><path class="l-score" d="${sPath}"/>
       ${recent.map((t, i) => `<circle class="dot" cx="${x(i)}" cy="${y(t.report.overall)}" r="2.6"/>`).join('')}
-      </svg><div class="key"><span><i style="background:var(--gold)"></i>Overall score</span><span><i style="background:var(--blue)"></i>Tempo (half ${Math.round(tMin + 2)}–${Math.round(tMax - 2)})</span></div>`;
+      </svg><div class="key"><span><i style="background:var(--gold)"></i>Overall score</span><span><i style="background:var(--blue)"></i>Speed (${Math.round(sMin + 5)}–${Math.round(sMax - 5)}%)</span></div>`;
   }
 
-  // focus suggestions: weakest recently played bars, grouped
   const weak = agg.filter((m) => m.recent !== null && m.recent < 85).sort((a, b) => a.recent - b.recent).slice(0, 8).map((m) => m.n).sort((a, b) => a - b);
   const ranges = [];
   for (const n of weak) { const r = ranges[ranges.length - 1]; if (r && n - r[1] <= 2) r[1] = n; else ranges.push([n, n]); }
   const unplayed = agg.filter((m) => m.recent === null).map((m) => m.n);
   let html = ranges.slice(0, 4).map(([a, b]) => {
-    const ms = agg.filter((m) => m.n >= a && m.n <= b);
+    const ms = agg.filter((m) => m.n >= a && m.n <= b && m.recent !== null);
     const avg = Math.round(ms.reduce((s, m) => s + m.recent, 0) / ms.length);
-    return `<div class="focus-item"><div class="fi"><b>${a === b ? `Bar ${a}` : `Bars ${a}–${b}`}</b><span>recent average ${avg}</span></div><button class="chip small" data-a="${a}" data-b="${b}">Practise</button></div>`;
+    return `<div class="focus-item"><div class="fi"><b>${a === b ? `Bar ${a}` : `Bars ${a}–${b}`}</b><span>recent average ${avg}</span></div><button class="chip" data-a="${a}" data-b="${b}">Practise</button></div>`;
   }).join('');
   if (unplayed.length && takes.length) {
     const a = unplayed[0];
     let b = a; while (unplayed.includes(b + 1) && b - a < 7) b++;
-    html += `<div class="focus-item"><div class="fi"><b>Bars ${a}–${b}</b><span>not played yet</span></div><button class="chip small" data-a="${a}" data-b="${b}">Learn</button></div>`;
+    html += `<div class="focus-item"><div class="fi"><b>Bars ${a}–${b}</b><span>not played yet</span></div><button class="chip" data-a="${a}" data-b="${b}">Learn</button></div>`;
   }
-  $('#focus').innerHTML = html || `<div class="empty"><b>${takes.length ? 'Everything you played is solid' : 'Nothing yet'}</b>${takes.length ? 'Try a full run-through at a slightly faster tempo.' : 'Record a take to get suggestions.'}</div>`;
+  $('#focus').innerHTML = html || `<div class="empty"><b>${takes.length ? 'Everything you played is solid' : 'Nothing yet'}</b>${takes.length ? 'Try the whole piece at a slightly faster speed.' : 'Play a take to get suggestions.'}</div>`;
   $('#focus').onclick = (e) => {
     const b = e.target.closest('button[data-a]');
     if (b) practiseRange(+b.dataset.a, +b.dataset.b, true);
@@ -781,20 +880,28 @@ function showBanner(html) {
 }
 function hideBanner() { $('#banner').hidden = true; }
 
+function maybeRotateHint() {
+  const portrait = matchMedia('(orientation: portrait)').matches;
+  const small = Math.min(screen.width, screen.height) < 600;
+  let ok = false;
+  try { ok = sessionStorage.getItem('moonlight-portrait-ok') === '1'; } catch { /* */ }
+  $('#rotate').hidden = !(portrait && small && !ok);
+}
+
 function maybeInstallHint() {
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
   let seen = false;
   try { seen = localStorage.getItem('moonlight-install-hint') === '1'; } catch { /* */ }
   if (ios && !standalone && !seen) {
-    showBanner('Put it on your Home Screen: tap <b>Share</b> <span aria-hidden="true">⎋</span> then <b>Add to Home Screen</b>.');
+    showBanner('Put it on your Home Screen: tap <b>Share</b> then <b>Add to Home Screen</b>.');
     $('#banner-x').addEventListener('click', () => { try { localStorage.setItem('moonlight-install-hint', '1'); } catch { /* */ } });
   }
 }
 
 boot().catch((err) => {
   console.error(err);
-  $('#score').innerHTML = `<div class="loading">Could not start: ${esc(err.message || err)}</div>`;
+  $('#st-live').textContent = `Could not start: ${err.message || err}`;
 });
 
 // for tests / debugging

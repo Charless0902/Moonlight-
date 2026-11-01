@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
-"""Build the score assets used by the app.
+"""Build the note data used by the app.
 
 Input : tools/sonata14-1.krn  (Humdrum encoding by Craig Stuart Sapp,
         https://github.com/craigsapp/beethoven-piano-sonatas)
-Output: data/score.json       (every struck note: time, pitch, staff, measure)
-        data/score-<k>.svg    (engraved score, k measures per line)
+Output: data/score.json       (every struck note: time, pitch, hand, bar)
 
 Run:  pip install verovio && python3 tools/build_score.py
 """
 import json
 import os
-import re
 import xml.etree.ElementTree as ET
 
 import verovio
@@ -25,60 +23,13 @@ XML_ID = "{http://www.w3.org/XML/1998/namespace}id"
 NS = {"m": MEI_NS}
 ET.register_namespace("", MEI_NS)
 
-# measures per line -> page width in MEI units (staff height is ~72 units)
-LAYOUTS = {2: 1000, 3: 1500, 4: 2000}
 
-BASE_OPTIONS = {
-    "adjustPageHeight": True,
-    "pageHeight": 60000,
-    "pageMarginLeft": 30,
-    "pageMarginRight": 30,
-    "pageMarginTop": 20,
-    "pageMarginBottom": 20,
-    "header": "none",
-    "footer": "none",
-    "svgViewBox": True,
-    "svgFormatRaw": True,
-    "svgRemoveXlink": True,
-    "spacingSystem": 10,
-    "scale": 100,
-}
-
-
-def load_toolkit(data, options):
+def load_toolkit(data):
     tk = verovio.toolkit()
-    tk.setOptions(options)
+    tk.setOptions({"breaks": "none"})
     if not tk.loadData(data):
         raise SystemExit("verovio could not load the score")
     return tk
-
-
-def mei_with_breaks(mei, per_line):
-    """Return MEI with a system break after every `per_line` measures.
-
-    Also drops the "Piano" staff label (wasted width on a phone) and, in the
-    narrowest layout, the long performance direction that would overflow.
-    """
-    root = ET.fromstring(mei)
-    for parent in root.iter():
-        for child in list(parent):
-            if child.tag in (f"{{{MEI_NS}}}sb", f"{{{MEI_NS}}}pb", f"{{{MEI_NS}}}label"):
-                parent.remove(child)
-            elif (per_line <= 2 and child.tag == f"{{{MEI_NS}}}dir"
-                  and "si deve" in "".join(child.itertext())):
-                parent.remove(child)
-    count = 0
-    for parent in list(root.iter()):
-        kids = list(parent)
-        offset = 0
-        for i, child in enumerate(kids):
-            if child.tag == f"{{{MEI_NS}}}measure":
-                count += 1
-                if count % per_line == 0:
-                    sb = ET.Element(f"{{{MEI_NS}}}sb")
-                    parent.insert(i + 1 + offset, sb)
-                    offset += 1
-    return ET.tostring(root, encoding="unicode")
 
 
 def note_info(mei):
@@ -108,7 +59,7 @@ def note_info(mei):
 
 def main():
     kern = open(KERN, encoding="utf-8").read()
-    tk = load_toolkit(kern, dict(BASE_OPTIONS, pageWidth=2000))
+    tk = load_toolkit(kern)
     mei = tk.getMEI()
     info, tie_end, measures = note_info(mei)
     measure_n = dict(measures)
@@ -166,21 +117,6 @@ def main():
         json.dump(score, f, ensure_ascii=False, separators=(",", ":"))
     print(f"score.json: {len(events)} events, {len(measure_list)} measures, "
           f"{sum(len(e['n']) for e in events)} struck notes")
-
-    for per_line, width in LAYOUTS.items():
-        data = mei_with_breaks(mei, per_line)
-        opts = dict(BASE_OPTIONS, pageWidth=width, breaks="encoded")
-        tkl = load_toolkit(data, opts)
-        pages = tkl.getPageCount()
-        if pages != 1:
-            raise SystemExit(f"layout {per_line}: expected 1 page, got {pages}")
-        svg = tkl.renderToSVG(1)
-        # strip the fixed pixel size so CSS controls it
-        svg = re.sub(r'^<svg width="[^"]*" height="[^"]*"', "<svg", svg, count=1)
-        path = os.path.join(OUT, f"score-{per_line}.svg")
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(svg)
-        print(f"{os.path.basename(path)}: {len(svg) // 1024} KB")
 
 
 if __name__ == "__main__":
