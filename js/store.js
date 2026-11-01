@@ -79,7 +79,7 @@ export const defaultSettings = {
   sensitivity: 1,
   wakeLock: true,
   noteNames: true,  // note names written on the falling notes
-  speed: 70,        // % of a typical performance tempo (half note = 54/min)
+  speed: 70,        // % of the edition's tempo (quarter note = 54/min)
   wait: true,       // notes wait at the line until played
   lookahead: 3.2,   // seconds of music visible above the line
 };

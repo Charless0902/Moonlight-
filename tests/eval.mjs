@@ -92,7 +92,7 @@ if (process.argv[1].endsWith('eval.mjs')) {
   if (!dir) { console.error('usage: node tests/eval.mjs DIR [scenario...]'); process.exit(2); }
   const names = process.argv.slice(3).filter((a) => !a.startsWith('-'));
   const verbose = process.argv.includes('-v');
-  for (const n of names.length ? names : ['clean', 'slow', 'mistakes', 'start32', 'restart']) {
+  for (const n of names.length ? names : ['clean', 'slow', 'mistakes', 'start32', 'restart', 'learner']) {
     evaluate(n, dir, { verbose });
   }
 }

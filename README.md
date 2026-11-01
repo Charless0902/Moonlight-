@@ -20,7 +20,9 @@ keyboard, and the app listens through the microphone:
     line until you play them, so you are never left behind.
   - Steady: switch *Wait for me* off and the notes keep falling at an even
     speed, like a metronome. Good for working on rhythm.
-- **Speed control.** − / + in steps of 5%; 100% is a typical concert tempo.
+- **Speed control.** − / + in steps of 5%, from 20% to 150%. 100% is the
+  tempo printed in the edition (quarter note = 54 per minute, about 5 minutes
+  for the whole movement, like most recordings). It starts at 70%.
 - **Wrong notes and long pauses.** A clear wrong note flashes its key red and
   tells you what was heard and what was expected.
 - **Recording.** Every take is recorded (audio stays on the device). You can

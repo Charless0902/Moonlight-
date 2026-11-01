@@ -160,7 +160,7 @@ function wireUi() {
 
   // speed and wait
   const step = (d) => {
-    app.settings.speed = Math.max(30, Math.min(130, app.settings.speed + d));
+    app.settings.speed = Math.max(20, Math.min(150, app.settings.speed + d));
     store.saveSettings(app.settings);
     updateSpeedUi();
     if (app.player && app.mode === 'listening') app.player.setTempo(spq());

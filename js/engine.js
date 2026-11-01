@@ -426,7 +426,7 @@ export class Follower {
     }
     if (den <= 0) return null;
     const spq = num / den;
-    return spq > 0.15 && spq < 4 ? spq : null;
+    return spq > 0.15 && spq < 8 ? spq : null;
   }
 
   _span(a, b) {

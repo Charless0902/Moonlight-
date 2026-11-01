@@ -6,7 +6,7 @@ a ground-truth JSON describing what was "played" (including deliberate
 mistakes) so tests can check what the follower reports.
 
 usage: python3 tests/render_performance.py SCENARIO OUT_PREFIX
-scenarios: clean, slow, mistakes, start32, restart
+scenarios: clean, slow, mistakes, start32, restart, learner
 """
 import json
 import os
@@ -60,8 +60,8 @@ def perform(score, scenario, seed=1):
     rng = random.Random(seed)
     events = score["events"]
     measures = {m["n"]: m for m in score["measures"]}
-    q_bpm = {"clean": 100, "slow": 60, "mistakes": 84, "start32": 96, "restart": 90}[scenario]
-    jitter = {"clean": 0.012, "slow": 0.03, "mistakes": 0.02, "start32": 0.015, "restart": 0.02}[scenario]
+    q_bpm = {"clean": 100, "slow": 60, "mistakes": 84, "start32": 96, "restart": 90, "learner": 38}[scenario]
+    jitter = {"clean": 0.012, "slow": 0.03, "mistakes": 0.02, "start32": 0.015, "restart": 0.02, "learner": 0.06}[scenario]
 
     # which events are played, in order (list of event indices)
     if scenario == "start32":
@@ -74,6 +74,9 @@ def perform(score, scenario, seed=1):
         c = next(i for i, e in enumerate(events) if e["m"] == 7)
         d = next(i for i, e in enumerate(events) if e["m"] == 14)
         order = list(range(a, b)) + list(range(c, d))
+    elif scenario == "learner":
+        last = next(i for i, e in enumerate(events) if e["m"] == 17)
+        order = list(range(0, last))
     elif scenario in ("mistakes",):
         last = next(i for i, e in enumerate(events) if e["m"] == 17)
         order = list(range(0, last))
