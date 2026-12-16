@@ -1,6 +1,6 @@
 // Offline support: the whole app (note data, code, piano sound) is cached on
 // first visit so it works at the piano without a connection.
-const VERSION = 'moonlight-v2';
+const VERSION = 'moonlight-v3';
 const CORE = [
   './',
   'index.html',

@@ -5,7 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Moonlight Practice</title>
   <meta name="description" content="Learn Beethoven's Moonlight Sonata (1st movement) with falling notes. The app listens to your piano, waits for you, records your takes and tells you what to work on.">
-  <meta name="theme-color" content="#0b1120">
+  <meta name="theme-color" content="#062a2a">
+  <script>
+    // pick the morning (light) or evening (dark) look before the page draws
+    (function () {
+      var pref = 'auto';
+      try { pref = (JSON.parse(localStorage.getItem('moonlight-settings') || '{}').theme) || 'auto'; } catch (e) {}
+      var h = new Date().getHours();
+      var t = pref === 'light' || pref === 'dark' ? pref : (h >= 7 && h < 19 ? 'light' : 'dark');
+      document.documentElement.dataset.theme = t;
+    })();
+  </script>
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -150,6 +160,12 @@
   <section id="sheet-settings" class="sheet" role="dialog" aria-modal="true" aria-labelledby="set-title" hidden>
     <div class="grab"></div>
     <h2 id="set-title">Settings</h2>
+    <div class="row col">
+      <span>Appearance<small>Auto uses the light look in the morning and daytime (7:00–19:00) and the dark look in the evening</small></span>
+      <div class="seg" id="set-theme">
+        <button data-v="auto">Auto</button><button data-v="light">Morning (light)</button><button data-v="dark">Evening (dark)</button>
+      </div>
+    </div>
     <div class="row col">
       <span>How far ahead you see<small>More time = notes fall more slowly and you see further ahead</small></span>
       <div class="seg" id="set-ahead">

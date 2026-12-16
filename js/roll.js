@@ -9,11 +9,57 @@ const NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A�
 // small offsets so black keys sit like on a real piano
 const BLACK_SHIFT = { 1: -0.14, 3: 0.14, 6: -0.18, 8: 0, 10: 0.18 };
 
-const COLORS = {
-  R: { fill: '#f2c75f', edge: '#b9861d', text: '#2a1d03', key: '#f0c053', keyDark: '#c99325' },
-  L: { fill: '#86a8ff', edge: '#3f68d6', text: '#08142e', key: '#7d9ffb', keyDark: '#4d72de' },
-  done: { fill: '#57c98a', edge: '#2f9a5f', text: '#06210f' },
-  bad: { fill: '#ef6a5f', edge: '#b43a30', text: '#2b0603' },
+// Right hand = accent (amber), left hand = main (teal). Each theme has its own
+// set so the notes read well on both the evening and the morning background.
+const THEMES = {
+  dark: {
+    notes: {
+      R: { fill: '#F2B52A', edge: '#b98306', text: '#2b1f00', key: '#F2B52A', keyDark: '#c48c0a' },
+      L: { fill: '#8DCFCD', edge: '#1A9694', text: '#0A3939', key: '#8DCFCD', keyDark: '#1A9694' },
+      done: { fill: '#57c98a', edge: '#2f9a5f', text: '#06210f' },
+      bad: { fill: '#ef6a5f', edge: '#b43a30', text: '#2b0603' },
+    },
+    lanes: '#052626',
+    blackLane: 'rgba(255,255,255,0.025)',
+    cLine: 'rgba(255,255,255,0.09)',
+    fLine: 'rgba(255,255,255,0.04)',
+    bar: [141, 207, 205],          // rgb of bar lines and their numbers
+    barA: [0.16, 0.07, 0.55, 0.25], // line in / out of section, label in / out
+    marker: 'rgba(141,207,205,0.75)',
+    markerText: 'rgba(190,232,230,0.95)',
+    nextEdge: '#ffffff',
+    line: [242, 181, 42],
+    whiteKey: '#eef3f3',
+    blackKey: '#123434',
+    keyLabel: '#7f9a99',
+    kbBack: '#021515',
+    heard: '#57c98a',
+    flash: '#ef6a5f',
+  },
+  light: {
+    notes: {
+      R: { fill: '#F2B52A', edge: '#a36f00', text: '#2b1f00', key: '#F2B52A', keyDark: '#c48c0a' },
+      L: { fill: '#1A9694', edge: '#0A3939', text: '#ffffff', key: '#8DCFCD', keyDark: '#1A9694' },
+      done: { fill: '#46b878', edge: '#257a4a', text: '#06210f' },
+      bad: { fill: '#e5574b', edge: '#a3291f', text: '#ffffff' },
+    },
+    lanes: '#e4f2f1',
+    blackLane: 'rgba(10,57,57,0.035)',
+    cLine: 'rgba(10,57,57,0.16)',
+    fLine: 'rgba(10,57,57,0.07)',
+    bar: [10, 57, 57],
+    barA: [0.14, 0.06, 0.6, 0.3],
+    marker: 'rgba(26,150,148,0.85)',
+    markerText: 'rgba(10,57,57,0.95)',
+    nextEdge: '#0A3939',
+    line: [217, 155, 18],
+    whiteKey: '#ffffff',
+    blackKey: '#173c3c',
+    keyLabel: '#7c9393',
+    kbBack: '#0A3939',
+    heard: '#2e9e5f',
+    flash: '#e5574b',
+  },
 };
 
 export class FallingNotes {
@@ -27,6 +73,7 @@ export class FallingNotes {
     this.lookahead = 3.2;        // seconds of music visible above the line
     this.showNames = true;
     this.flashes = new Map();    // midi -> {until, color}
+    this.setTheme('dark');
     // flatten notes: one entry per struck note
     this.notes = [];
     this.events.forEach((e, i) => {
@@ -65,11 +112,15 @@ export class FallingNotes {
     this.hitY = this.H - this.kbH;
   }
 
+  setTheme(name) {
+    this.theme = THEMES[name] || THEMES.dark;
+  }
+
   /** px per quarter note at a given tempo (seconds per quarter) */
   pxPerQ(spq) { return (this.hitY / this.lookahead) * spq; }
 
-  flash(midi, color = '#ef6a5f', ms = 650) {
-    this.flashes.set(midi, { until: performance.now() + ms, color });
+  flash(midi, color, ms = 650) {
+    this.flashes.set(midi, { until: performance.now() + ms, color: color || this.theme.flash });
   }
 
   /**
@@ -80,6 +131,8 @@ export class FallingNotes {
    */
   render(s) {
     const { ctx, dpr, W, H, hitY } = this;
+    const T = this.theme, COLORS = T.notes;
+    const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
     const now = performance.now();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
@@ -87,14 +140,14 @@ export class FallingNotes {
     const yOf = (q) => hitY - (q - s.qv) * ppq;
 
     // ---- lanes
-    ctx.fillStyle = '#0a1020';
+    ctx.fillStyle = T.lanes;
     ctx.fillRect(0, 0, W, hitY);
     for (const [m, k] of this.keys) {
       if (k.black) {
-        ctx.fillStyle = 'rgba(255,255,255,0.025)';
+        ctx.fillStyle = T.blackLane;
         ctx.fillRect(k.x, 0, k.w, hitY);
       } else if (m % 12 === 0 || m % 12 === 5) {
-        ctx.fillStyle = m % 12 === 0 ? 'rgba(255,255,255,0.09)' : 'rgba(255,255,255,0.04)';
+        ctx.fillStyle = m % 12 === 0 ? T.cLine : T.fLine;
         ctx.fillRect(Math.round(k.x), 0, 1, hitY);
       }
     }
@@ -108,9 +161,9 @@ export class FallingNotes {
       const y = Math.round(yOf(m.q));
       if (y < -20 || y > hitY + 2) continue;
       const inSec = s.fromBar !== undefined ? m.n >= s.fromBar && m.n <= s.toBar : true;
-      ctx.fillStyle = inSec ? 'rgba(200,215,255,0.14)' : 'rgba(200,215,255,0.06)';
+      ctx.fillStyle = rgba(T.bar, inSec ? T.barA[0] : T.barA[1]);
       ctx.fillRect(0, y, W, 1);
-      ctx.fillStyle = inSec ? 'rgba(200,215,255,0.5)' : 'rgba(200,215,255,0.22)';
+      ctx.fillStyle = rgba(T.bar, inSec ? T.barA[2] : T.barA[3]);
       ctx.fillText(`bar ${m.n}`, W - 8, y - 2);
     }
     // start / end of the chosen section: dashed markers
@@ -120,9 +173,9 @@ export class FallingNotes {
       const q = m ? m.q : this.score.totalQ;
       const y = Math.round(yOf(q));
       if (y < -20 || y > hitY) continue;
-      ctx.strokeStyle = 'rgba(134,168,255,0.7)';
+      ctx.strokeStyle = T.marker;
       ctx.beginPath(); ctx.moveTo(0, y + 0.5); ctx.lineTo(W, y + 0.5); ctx.stroke();
-      ctx.fillStyle = 'rgba(170,195,255,0.95)';
+      ctx.fillStyle = T.markerText;
       ctx.textAlign = 'left';
       ctx.fillText(k === 0 ? 'start ▾' : 'end', 8, y - 3);
     }
@@ -162,7 +215,7 @@ export class FallingNotes {
       ctx.fill();
       ctx.shadowBlur = 0;
       ctx.lineWidth = isNext && inSec ? 2 : 1;
-      ctx.strokeStyle = isNext && inSec ? '#ffffff' : col.edge;
+      ctx.strokeStyle = isNext && inSec ? T.nextEdge : col.edge;
       ctx.stroke();
       if (this.showNames && h >= nameFont + 3 && w >= nameFont * 0.9) {
         ctx.fillStyle = col.text;
@@ -180,11 +233,11 @@ export class FallingNotes {
     // ---- the line
     const pulse = s.waiting ? 0.55 + 0.45 * Math.sin(now / 180) : 0.6;
     const g = ctx.createLinearGradient(0, hitY - 10, 0, hitY);
-    g.addColorStop(0, 'rgba(240,200,105,0)');
-    g.addColorStop(1, `rgba(240,200,105,${0.35 * pulse})`);
+    g.addColorStop(0, rgba(T.line, 0));
+    g.addColorStop(1, rgba(T.line, 0.35 * pulse));
     ctx.fillStyle = g;
     ctx.fillRect(0, hitY - 10, W, 10);
-    ctx.fillStyle = `rgba(250,215,130,${0.6 + 0.4 * pulse})`;
+    ctx.fillStyle = rgba(T.line, 0.6 + 0.4 * pulse);
     ctx.fillRect(0, hitY - 2, W, 2);
 
     // ---- keyboard
@@ -198,11 +251,11 @@ export class FallingNotes {
     const drawKey = (m, k) => {
       const h = k.black ? blackH : kbH;
       const x = k.x + (k.black ? 0 : 0.5), w = k.w - (k.black ? 0 : 1);
-      let fill = k.black ? '#1b2131' : '#eef0f6';
+      let fill = k.black ? T.blackKey : T.whiteKey;
       const l = lit.get(m);
       const nx = nextSet.get(m);
       if (l) fill = k.black ? COLORS[l.hand].keyDark : COLORS[l.hand].key;
-      else if (nx) fill = k.black ? mix('#1b2131', COLORS[nx].keyDark, 0.55) : mix('#eef0f6', COLORS[nx].key, 0.4);
+      else if (nx) fill = k.black ? mix(T.blackKey, COLORS[nx].keyDark, 0.55) : mix(T.whiteKey, COLORS[nx].key, 0.4);
       const f = this.flashes.get(m);
       if (f && f.until > now) fill = f.color;
       ctx.fillStyle = fill;
@@ -217,21 +270,21 @@ export class FallingNotes {
         const v = this._heard(m, s.heard);
         if (v > 0.05) {
           ctx.globalAlpha = v;
-          ctx.fillStyle = '#57c98a';
+          ctx.fillStyle = T.heard;
           const sh = Math.max(3, kbH * 0.06);
           ctx.fillRect(x + 2, kbTop + h - sh - 3, w - 4, sh);
           ctx.globalAlpha = 1;
         }
       }
       if (!k.black && m % 12 === 0 && this.ww >= 14) {
-        ctx.fillStyle = l ? 'rgba(0,0,0,0.55)' : '#8b93a8';
+        ctx.fillStyle = l ? 'rgba(0,0,0,0.55)' : T.keyLabel;
         ctx.font = `600 ${Math.min(11, this.ww * 0.42)}px -apple-system, system-ui, sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'alphabetic';
         ctx.fillText('C' + (Math.floor(m / 12) - 1), x + w / 2, kbTop + h - 6);
       }
     };
-    ctx.fillStyle = '#05080f';
+    ctx.fillStyle = T.kbBack;
     ctx.fillRect(0, kbTop, W, kbH);
     for (const [m, k] of this.keys) if (!k.black) drawKey(m, k);
     for (const [m, k] of this.keys) if (k.black) drawKey(m, k);

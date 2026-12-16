@@ -82,6 +82,7 @@ export const defaultSettings = {
   speed: 70,        // % of the edition's tempo (quarter note = 54/min)
   wait: true,       // notes wait at the line until played
   lookahead: 3.2,   // seconds of music visible above the line
+  theme: 'auto',    // auto (light by day, dark in the evening) | light | dark
 };
 
 export function loadSettings() {

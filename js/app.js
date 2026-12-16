@@ -31,6 +31,25 @@ const app = {
   dirty: true,
 };
 
+// ------------------------------------------------------------------ theme
+// Morning (light) from 7:00 to 19:00, evening (dark) the rest of the day,
+// unless the player picks one in Settings.
+const DAY_START = 7, DAY_END = 19;
+const THEME_BAR = { light: '#0A3939', dark: '#062a2a' };
+function currentTheme() {
+  const pref = app.settings.theme;
+  if (pref === 'light' || pref === 'dark') return pref;
+  const h = new Date().getHours();
+  return h >= DAY_START && h < DAY_END ? 'light' : 'dark';
+}
+function applyTheme() {
+  const t = currentTheme();
+  if (document.documentElement.dataset.theme !== t) document.documentElement.dataset.theme = t;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = THEME_BAR[t];
+  if (app.roll && app.roll.themeName !== t) { app.roll.setTheme(t); app.roll.themeName = t; app.dirty = true; }
+}
+
 const spq = () => 30 / ((REF_HALF * app.settings.speed) / 100);   // seconds per quarter note
 const pctOf = (half) => Math.round((half / REF_HALF) * 100);
 
@@ -50,6 +69,10 @@ async function boot() {
   app.roll = new FallingNotes($('#roll'), app.score);
   app.roll.lookahead = app.settings.lookahead;
   app.roll.showNames = app.settings.noteNames;
+  applyTheme();
+  // in Auto, switch over when morning or evening arrives
+  setInterval(applyTheme, 60 * 1000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) applyTheme(); });
   new ResizeObserver(() => { app.roll.resize(); app.dirty = true; }).observe($('#stage'));
 
   wireUi();
@@ -208,6 +231,14 @@ function wireUi() {
     app.settings.sensitivity = Number(e.target.value); store.saveSettings(app.settings);
     if (app.analyzer) app.analyzer.sensitivity = app.settings.sensitivity;
   });
+  $('#set-theme').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    app.settings.theme = b.dataset.v;
+    store.saveSettings(app.settings);
+    applyTheme();
+    fillSettings();
+  });
   $('#set-ahead').addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
@@ -293,6 +324,7 @@ function fillSettings() {
   $('#set-wait').checked = s.wait;
   $('#set-sens').value = s.sensitivity;
   $$('#set-ahead button').forEach((b) => b.classList.toggle('on', Number(b.dataset.v) === Number(s.lookahead)));
+  $$('#set-theme button').forEach((b) => b.classList.toggle('on', b.dataset.v === (s.theme || 'auto')));
 }
 
 function showView(v) {
@@ -813,7 +845,7 @@ async function renderProgress() {
       ${[0, 50, 100].map((v) => `<line class="axis" x1="${P}" x2="${W - P}" y1="${y(v)}" y2="${y(v)}"/><text class="lbl" x="2" y="${y(v) + 3}">${v}</text>`).join('')}
       <path class="l-tempo" d="${tPath}"/><path class="l-score" d="${sPath}"/>
       ${recent.map((t, i) => `<circle class="dot" cx="${x(i)}" cy="${y(t.report.overall)}" r="2.6"/>`).join('')}
-      </svg><div class="key"><span><i style="background:var(--gold)"></i>Overall score</span><span><i style="background:var(--blue)"></i>Speed (${Math.round(sMin + 5)}–${Math.round(sMax - 5)}%)</span></div>`;
+      </svg><div class="key"><span><i style="background:var(--accent)"></i>Overall score</span><span><i style="background:var(--main)"></i>Speed (${Math.round(sMin + 5)}–${Math.round(sMax - 5)}%)</span></div>`;
   }
 
   const weak = agg.filter((m) => m.recent !== null && m.recent < 85).sort((a, b) => a.recent - b.recent).slice(0, 8).map((m) => m.n).sort((a, b) => a - b);
