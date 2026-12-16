@@ -56,7 +56,9 @@ const pctOf = (half) => Math.round((half / REF_HALF) * 100);
 // ------------------------------------------------------------------ boot
 async function boot() {
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-    navigator.serviceWorker.register('sw.js').catch((e) => console.warn('SW', e));
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+      .then((r) => r.update())
+      .catch((e) => console.warn('SW', e));
   }
   const res = await fetch(new URL('../data/score.json', import.meta.url));
   app.score = await res.json();

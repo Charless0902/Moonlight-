@@ -1,6 +1,6 @@
 // Offline support: the whole app (note data, code, piano sound) is cached on
 // first visit so it works at the piano without a connection.
-const VERSION = 'moonlight-v3';
+const VERSION = 'moonlight-v4';
 const CORE = [
   './',
   'index.html',
@@ -24,7 +24,8 @@ const PIANO = ['Fs1', 'A1', 'C2', 'Ds2', 'Fs2', 'A2', 'C3', 'Ds3', 'Fs3', 'A3', 
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(VERSION);
-    await cache.addAll(CORE);
+    // 'no-cache' so the browser's HTTP cache can't hand us an older file
+    await cache.addAll(CORE.map((u) => new Request(u, { cache: 'no-cache' })));
     // the piano is nice to have offline, but don't fail the install over it
     await Promise.all(PIANO.map((u) => cache.add(u).catch(() => {})));
     self.skipWaiting();
@@ -43,17 +44,21 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
   event.respondWith((async () => {
     const cache = await caches.open(VERSION);
-    const hit = await cache.match(req, { ignoreSearch: true });
-    if (hit) {
-      // refresh in the background so updates arrive on the next launch
-      event.waitUntil(fetch(req).then((res) => { if (res.ok) cache.put(req, res.clone()); }).catch(() => {}));
-      return hit;
+    const path = new URL(req.url).pathname;
+    // Piano samples never change: serve them from the cache when we have them.
+    if (path.includes('/audio/')) {
+      const hit = await cache.match(req, { ignoreSearch: true });
+      if (hit) return hit;
     }
+    // Everything else: always try the network first so changes show up at
+    // once, and fall back to the saved copy when offline.
     try {
-      const res = await fetch(req);
+      const res = await fetch(req, { cache: 'no-cache' });
       if (res.ok) cache.put(req, res.clone());
       return res;
     } catch (err) {
+      const hit = await cache.match(req, { ignoreSearch: true });
+      if (hit) return hit;
       if (req.mode === 'navigate') return (await cache.match('index.html')) || Response.error();
       throw err;
     }

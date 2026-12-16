@@ -14,6 +14,13 @@
       var h = new Date().getHours();
       var t = pref === 'light' || pref === 'dark' ? pref : (h >= 7 && h < 19 ? 'light' : 'dark');
       document.documentElement.dataset.theme = t;
+      // when a new version of the app takes over, reload once to show it
+      if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+        var reloaded = false;
+        navigator.serviceWorker.addEventListener('controllerchange', function () {
+          if (reloaded) return; reloaded = true; location.reload();
+        });
+      }
     })();
   </script>
   <meta name="mobile-web-app-capable" content="yes">
